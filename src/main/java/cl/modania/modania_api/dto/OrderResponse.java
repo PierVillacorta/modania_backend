@@ -19,6 +19,7 @@ public record OrderResponse(
         String region,
         String commune,
         String notes,
+        @JsonProperty("payment_method") String paymentMethod,
         List<Item> items) {
 
     public record Item(
@@ -43,6 +44,6 @@ public record OrderResponse(
                 o.getId(), o.getStatus(), o.getTotal(), o.getCreatedAt(),
                 o.getCustomerName(), o.getCustomerEmail(),
                 o.getDeliveryAddress(), o.getDeliveryRegion(), o.getDeliveryCommune(),
-                o.getDeliveryNotes(), items);
+                o.getDeliveryNotes(), o.getPaymentMethod(), items);
     }
 }

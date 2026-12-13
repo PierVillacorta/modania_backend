@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.*;
 import cl.modania.modania_api.dto.CreateOrderRequest;
 import cl.modania.modania_api.dto.OrderResponse;
 import cl.modania.modania_api.dto.OrderSummaryResponse;
+import cl.modania.modania_api.exception.BadRequestException;
 import cl.modania.modania_api.service.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -20,7 +21,7 @@ import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/v1/orders")
-@Tag(name = "Órdenes", description = "Pedidos Shalom y confirmación de pagos")
+@Tag(name = "Órdenes", description = "Gestión de órdenes y despachos de Modania Baby")
 public class OrderController {
 
     private final OrderService orderService;
@@ -32,7 +33,7 @@ public class OrderController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Registra un pedido en estado PENDING (público o autenticado)",
-               description = "No descuenta stock hasta que el administrador confirme el pago.")
+               description = "No descuenta stock hasta que Mercado Pago confirme el pago.")
     @ApiResponse(responseCode = "201", description = "Orden registrada en estado PENDING")
     @ApiResponse(responseCode = "400", description = "Datos inválidos o producto inexistente")
     @ApiResponse(responseCode = "409", description = "Stock insuficiente")
@@ -62,9 +63,15 @@ public class OrderController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Cambia el estado de una orden (PAID descuenta stock, CANCELLED lo devuelve)")
+    @Operation(summary = "Anula una orden (CANCELLED devuelve el stock si estaba pagada)",
+               description = "Los pagos (PAID/FAILED) se confirman automáticamente con Mercado Pago; desde el panel solo se permite anular (CANCELLED).")
     public OrderResponse updateStatus(@PathVariable Long id,
                                       @RequestBody Map<String, String> body) {
-        return orderService.updateStatus(id, body.get("status"));
+        String status = body != null ? body.get("status") : null;
+        if (status == null || !"CANCELLED".equalsIgnoreCase(status.trim())) {
+            throw new BadRequestException(
+                    "El pago se confirma automáticamente con Mercado Pago. Desde el panel solo puedes anular (CANCELLED) una orden.");
+        }
+        return orderService.updateStatus(id, "CANCELLED");
     }
 }

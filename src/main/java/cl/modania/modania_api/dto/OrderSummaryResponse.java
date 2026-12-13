@@ -16,7 +16,8 @@ public record OrderSummaryResponse(
         @JsonProperty("customer_email") String customerEmail,
         String address,
         String region,
-        String commune
+        String commune,
+        @JsonProperty("payment_method") String paymentMethod
 ) {
     public static OrderSummaryResponse from(Order order) {
         return new OrderSummaryResponse(
@@ -28,7 +29,8 @@ public record OrderSummaryResponse(
                 order.getCustomerEmail(),
                 order.getDeliveryAddress(),
                 order.getDeliveryRegion(),
-                order.getDeliveryCommune()
+                order.getDeliveryCommune(),
+                order.getPaymentMethod()
         );
     }
 }

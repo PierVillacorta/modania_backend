@@ -17,4 +17,6 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
     Optional<Order> findWithItemsById(Long id);
 
     boolean existsByUserId(Long userId);
+    
+    List<Order> findByCustomerEmailIgnoreCaseAndUserIdIsNull(String customerEmail);
 }

@@ -56,6 +56,9 @@ public class Order {
     @Column(nullable = false, length = 15)
     private String status;
 
+    @Column(name = "payment_method", nullable = false, length = 20)
+    private String paymentMethod;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
@@ -68,7 +71,7 @@ public class Order {
 
     public Order(User user, String customerName, String customerEmail, String deliveryAddress,
                  String deliveryRegion, String deliveryCommune, String deliveryNotes,
-                 BigDecimal total, String status) {
+                 BigDecimal total, String status, String paymentMethod) {
         this.user = user;
         this.customerName = customerName;
         this.customerEmail = customerEmail;
@@ -78,6 +81,7 @@ public class Order {
         this.deliveryNotes = deliveryNotes;
         this.total = total;
         this.status = status;
+        this.paymentMethod = paymentMethod;
     }
 
     public void addItem(OrderItem item) {
@@ -89,6 +93,11 @@ public class Order {
         this.status = status;
     }
 
+    public void setUser(User user) {
+        this.user = user;
+    }
+
+
     public Long getId() { return id; }
     public User getUser() { return user; }
     public String getCustomerName() { return customerName; }
@@ -99,6 +108,7 @@ public class Order {
     public String getDeliveryNotes() { return deliveryNotes; }
     public BigDecimal getTotal() { return total; }
     public String getStatus() { return status; }
+    public String getPaymentMethod() { return paymentMethod; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public List<OrderItem> getItems() { return items; }
 }

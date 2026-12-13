@@ -25,16 +25,19 @@ public class UserService {
     private final UserRepository userRepository;
     private final UserTypeRepository userTypeRepository;
     private final PasswordEncoder passwordEncoder;
-    private final OrderRepository  orderRepository;
+    private final OrderRepository orderRepository;
+    private final OrderService orderService;
 
     public UserService(UserRepository userRepository,
                        UserTypeRepository userTypeRepository,
                        PasswordEncoder passwordEncoder,
-                        OrderRepository orderRepository) {
+                       OrderRepository orderRepository,
+                       OrderService orderService) {
         this.userRepository = userRepository;
         this.userTypeRepository = userTypeRepository;
         this.passwordEncoder = passwordEncoder;
         this.orderRepository = orderRepository;
+        this.orderService = orderService;
     }
 
     @Transactional(readOnly = true)
@@ -60,7 +63,12 @@ public class UserService {
                 request.region().trim(),
                 request.commune().trim());
 
-        return UserResponse.from(userRepository.save(user));
+        User savedUser = userRepository.save(user);
+
+        // Vincula compras anteriores hechas como invitado con este mismo correo
+        orderService.linkGuestOrdersToUser(savedUser);
+
+        return UserResponse.from(savedUser);
     }
 
     @Transactional
@@ -82,17 +90,17 @@ public class UserService {
 
     @Transactional
     public void delete(Long id, Long currentUserId) {
-    if (id.equals(currentUserId)) {
-        throw new ConflictException("No puedes eliminar tu propia cuenta");
-    }
-    if (!userRepository.existsById(id)) {
-        throw new NotFoundException("Usuario no encontrado");
-    }
-    if (orderRepository.existsByUserId(id)) {
-        throw new ConflictException(
-                "No se puede eliminar: el usuario tiene compras registradas. Puedes desactivarlo en su lugar");
-    }
-    userRepository.deleteById(id);
+        if (id.equals(currentUserId)) {
+            throw new ConflictException("No puedes eliminar tu propia cuenta");
+        }
+        if (!userRepository.existsById(id)) {
+            throw new NotFoundException("Usuario no encontrado");
+        }
+        if (orderRepository.existsByUserId(id)) {
+            throw new ConflictException(
+                    "No se puede eliminar: el usuario tiene compras registradas. Puedes desactivarlo en su lugar");
+        }
+        userRepository.deleteById(id);
     }
 
     private UserType findType(String name) {

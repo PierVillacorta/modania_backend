@@ -23,9 +23,10 @@ public class OrderService {
 
     private static final String PENDING = "PENDING";
     private static final String PAID = "PAID";
+    private static final String FAILED = "FAILED";
+    public static final String PAYMENT_METHOD = "MERCADOPAGO";
     private static final String CANCELLED = "CANCELLED";
-    private static final Set<String> VALID_STATUSES = Set.of(PENDING, PAID, CANCELLED, "FAILED");
-    private static final BigDecimal EMBALAJE_SHALOM = new BigDecimal("3.00");
+    private static final Set<String> VALID_STATUSES = Set.of(PENDING, PAID, CANCELLED, FAILED);
     private static final Pattern SIZE_IN_NAME_PATTERN = Pattern.compile("^.*?\\(([^)]+)\\)$");
 
     private final OrderRepository orderRepository;
@@ -98,19 +99,19 @@ public class OrderService {
 
             total = total.add(product.getPrice().multiply(BigDecimal.valueOf(item.quantity())));
         }
-
-        total = total.add(EMBALAJE_SHALOM);
+        String normalizedEmail = request.customerEmail().trim().toLowerCase();
 
         Order order = new Order(
                 user,
                 request.customerName().trim(),
-                request.customerEmail().trim(),
+                normalizedEmail,
                 request.address().trim(),
                 request.region().trim(),
                 request.commune().trim(),
                 blankToNull(request.notes()),
                 total,
-                PENDING);
+                PENDING,
+                PAYMENT_METHOD);
 
         for (int i = 0; i < request.items().size(); i++) {
             CreateOrderRequest.OrderItemRequest item = request.items().get(i);
@@ -123,7 +124,15 @@ public class OrderService {
             order.addItem(new OrderItem(product, productSize, itemDisplayName, product.getPrice(), item.quantity()));
         }
 
+        // La orden nace PENDING: el stock se descuenta recién cuando Mercado Pago confirma el pago (PaymentService)
         return OrderResponse.from(orderRepository.save(order));
+    }
+
+    // Usado por PaymentService: lectura sin restricción de dueño (el id viene de la back_url / webhook de Mercado Pago)
+    @Transactional(readOnly = true)
+    public OrderResponse findForPayment(Long id) {
+        return OrderResponse.from(orderRepository.findWithItemsById(id)
+                .orElseThrow(() -> new NotFoundException("Orden no encontrada")));
     }
 
     @Transactional
@@ -144,40 +153,9 @@ public class OrderService {
             return OrderResponse.from(order);
         }
 
-        // Pasa a PAID -> descuenta stock de la talla exacta (o del producto si no tiene tallas)
+        // Pasa a PAID -> descuenta stock de la talla exacta (o reparte entre tallas / producto)
         if (PAID.equals(newStatus) && !PAID.equals(currentStatus)) {
-            List<Long> distinctIds = order.getItems().stream()
-                    .map(i -> i.getProduct().getId())
-                    .distinct()
-                    .toList();
-            Map<Long, Product> products = productRepository.findAllByIdForUpdate(distinctIds).stream()
-                    .collect(Collectors.toMap(Product::getId, Function.identity()));
-
-            for (OrderItem item : order.getItems()) {
-                Product product = products.get(item.getProduct().getId());
-                if (product == null) {
-                    throw new BadRequestException("El producto ya no existe en el catálogo");
-                }
-
-                Long sizeId = item.getProductSize() != null ? item.getProductSize().getId() : null;
-                ProductSize lockedSize = resolveProductSizeForUpdate(product, sizeId, item.getProductName());
-
-                if (lockedSize != null) {
-                    if (lockedSize.getStock() < item.getQuantity()) {
-                        throw new ConflictException("Stock insuficiente para confirmar pago de "
-                                + product.getName() + " (" + lockedSize.getSizeName()
-                                + ", disponible: " + lockedSize.getStock() + ")");
-                    }
-                    lockedSize.decreaseStock(item.getQuantity());
-                    product.recalculateTotalStock();
-                } else {
-                    if (product.getStock() < item.getQuantity()) {
-                        throw new ConflictException("Stock insuficiente para confirmar pago de "
-                                + product.getName() + " (disponible: " + product.getStock() + ")");
-                    }
-                    product.decreaseStock(item.getQuantity());
-                }
-            }
+            deductStock(order);
         }
 
         // Estaba PAID y se cancela -> devuelve el stock a la talla correspondiente
@@ -199,14 +177,69 @@ public class OrderService {
                 if (lockedSize != null) {
                     lockedSize.increaseStock(item.getQuantity());
                     product.recalculateTotalStock();
+                } else if (!product.getSizes().isEmpty()) {
+                    product.getSizes().get(0).increaseStock(item.getQuantity());
+                    product.recalculateTotalStock();
                 } else {
                     product.increaseStock(item.getQuantity());
                 }
+                productRepository.save(product);
             }
         }
 
         order.setStatus(newStatus);
         return OrderResponse.from(orderRepository.save(order));
+    }
+        
+
+    // Descuenta el stock de cada ítem (de la talla exacta, o de las tallas disponibles si no llegó talla).
+    private void deductStock(Order order) {
+        List<Long> distinctIds = order.getItems().stream()
+                .map(i -> i.getProduct().getId())
+                .distinct()
+                .toList();
+        Map<Long, Product> products = productRepository.findAllByIdForUpdate(distinctIds).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+
+        for (OrderItem item : order.getItems()) {
+            Product product = products.get(item.getProduct().getId());
+            if (product == null) {
+                throw new BadRequestException("El producto ya no existe en el catálogo");
+            }
+
+            Long sizeId = item.getProductSize() != null ? item.getProductSize().getId() : null;
+            ProductSize lockedSize = resolveProductSizeForUpdate(product, sizeId, item.getProductName());
+
+            if (lockedSize != null) {
+                if (lockedSize.getStock() < item.getQuantity()) {
+                    throw new ConflictException("Stock insuficiente para confirmar pago de "
+                            + product.getName() + " (" + lockedSize.getSizeName()
+                            + ", disponible: " + lockedSize.getStock() + ")");
+                }
+                lockedSize.decreaseStock(item.getQuantity());
+                product.recalculateTotalStock();
+            } else {
+                if (product.getStock() < item.getQuantity()) {
+                    throw new ConflictException("Stock insuficiente para confirmar pago de "
+                            + product.getName() + " (disponible: " + product.getStock() + ")");
+                }
+                if (!product.getSizes().isEmpty()) {
+                    int remaining = item.getQuantity();
+                    for (ProductSize size : product.getSizes()) {
+                        if (remaining <= 0) break;
+                        int take = Math.min(size.getStock(), remaining);
+                        if (take > 0) {
+                            size.decreaseStock(take);
+                            remaining -= take;
+                        }
+                    }
+                    product.recalculateTotalStock();
+                } else {
+                    product.decreaseStock(item.getQuantity());
+                }
+            }
+            productRepository.save(product);
+        }
     }
 
     private ProductSize resolveProductSize(Product product, Long productSizeId, String displayName) {
@@ -271,6 +304,23 @@ public class OrderService {
         }
         return OrderResponse.from(order);
     }
+        @Transactional
+    public void linkGuestOrdersToUser(User user) {
+        if (user == null || user.getId() == null || user.getEmail() == null || user.getEmail().isBlank()) {
+            return;
+        }
+        String normalizedEmail = user.getEmail().trim().toLowerCase();
+        List<Order> guestOrders = orderRepository
+                .findByCustomerEmailIgnoreCaseAndUserIdIsNull(normalizedEmail);
+
+        if (!guestOrders.isEmpty()) {
+            for (Order order : guestOrders) {
+                order.setUser(user); // Asigna la entidad User completa
+            }
+            orderRepository.saveAll(guestOrders);
+        }
+    }
+
 
     private static String blankToNull(String value) {
         return (value == null || value.isBlank()) ? null : value.trim();
